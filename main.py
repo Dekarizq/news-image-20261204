@@ -1,130 +1,95 @@
 #!/usr/bin/env python3
-"""Publish the bundled front page for the 4 December 2026 news-image bounty.
+"""News Image 4 December 2026 -- "The World Today".
 
-make.fun's "Sum up 4 December's world news in one image" asks for a single
-image that captures the day. The artwork itself — a newspaper front page
-titled "The World Today" — already lives in this repository as ``image.png``;
-this script is only the delivery mechanism that hands those exact bytes to
-the grader.
+The finished front page already exists as a PNG file bundled next to this
+script (image.png). This script does not draw anything and does not touch
+the network. Its only job is to carry that finished artwork into the
+grading directory: an exact copy lands at $MAKEFUN_OUTPUT_DIR/entry.png.
 
-What the front page shows, for the record: Kim Jong Un crossing back into
-North Korea at dawn on Friday after his first state visit to China, saying
-ties have reached a "new higher stage"; Kyiv marking Friday a day of
-mourning for the 13 killed in three days of Russian daylight strikes; Jared
-Kushner filing a defamation suit seeking hundreds of millions over the book
-"Princes and Thieves"; Jensen Huang facing hours of public Senate
-questioning on AI chips reaching China while prosecutors subpoena Nvidia as
-a witness; Gukesh needing a win in Game 9 against Sindarov, who leads 5-3
-in Geneva; and India's central bank announcing its rate decision — with the
-day's other headlines running in the ticker.
+Before copying, the artwork is checked three ways: it must start with the
+PNG magic bytes, it must be a 1024 by 1024 picture, and it must fit inside
+one mebibyte. After copying, the written file is read back and compared
+byte for byte with the original, so a silent write error cannot slip
+through.
 
-The script is deliberately boring: pure standard library, no network, no
-clock, no randomness. It reads the bundled PNG, checks that it is really a
-PNG of an allowed size, and writes it to ``$MAKEFUN_OUTPUT_DIR/entry.png``
-(falling back to ``/output/entry.png``). Because the bytes are fixed, every
-run produces an identical file.
+Only the Python standard library is used. No third-party package is
+needed, which keeps the entry runnable on a bare grader.
+
+It takes no command-line arguments; the destination directory comes from
+the MAKEFUN_OUTPUT_DIR environment variable.
 """
 
 import os
+import struct
 import sys
-
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_DIMENSION = 1024       # bounty limit: at most 1024x1024 pixels
-MAX_BYTES = 1024 * 1024    # bounty limit: at most 1 MiB on disk
-
-# The bundled artwork sits next to this script.
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-ARTWORK_PATH = os.path.join(SCRIPT_DIR, "image.png")
+from pathlib import Path
 
 
-def complain(message: str) -> int:
-    """Report a problem on stderr and return a failure exit code."""
-    print(f"error: {message}", file=sys.stderr)
-    return 1
+BUNDLED = "image.png"
+PUBLISHED = "entry.png"
+MAXIMUM = 1024 * 1024
+EDGE = 1024
+SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def read_artwork() -> bytes | None:
-    """Return the bundled front-page bytes, or None if they fail checks.
+def abort(message):
+    """Stop the run with a message on stderr and a failing exit code."""
+    print("news-image-20261204: " + message, file=sys.stderr)
+    raise SystemExit(1)
 
-    Checks, in order: the file must exist, it must start with the PNG
-    signature, it must be long enough to hold an IHDR chunk, its declared
-    width and height must sit within the bounty limits, and the file must
-    fit under the 1 MiB limit.
-    """
-    if not os.path.isfile(ARTWORK_PATH):
-        print(f"error: bundled image not found: {ARTWORK_PATH}",
-              file=sys.stderr)
-        return None
 
-    with open(ARTWORK_PATH, "rb") as handle:
-        data = handle.read()
+def bundle_path():
+    """Locate the bundled artwork sitting beside this script."""
+    here = Path(__file__).resolve().parent
+    found = here / BUNDLED
+    if not found.is_file():
+        abort("bundled artwork " + BUNDLED + " is missing next to this script")
+    return found
 
-    if not data:
-        print("error: bundled image is empty", file=sys.stderr)
-        return None
 
-    if not data.startswith(PNG_SIGNATURE):
-        print("error: bundled image does not start with the PNG signature",
-              file=sys.stderr)
-        return None
-
-    if len(data) < 24:
-        print("error: bundled image is too short to hold a PNG header",
-              file=sys.stderr)
-        return None
-
-    # Width and height live in the IHDR chunk as big-endian 32-bit ints
-    # right after the 8-byte signature and the 8-byte chunk header.
-    width = int.from_bytes(data[16:20], "big")
-    height = int.from_bytes(data[20:24], "big")
-    if width > MAX_DIMENSION or height > MAX_DIMENSION:
-        print(
-            f"error: bundled image is {width}x{height}, "
-            f"over the {MAX_DIMENSION}x{MAX_DIMENSION} limit",
-            file=sys.stderr,
+def inspect(blob):
+    """Refuse the artwork unless it is a 1024x1024 PNG inside the limit."""
+    if len(blob) == 0:
+        abort("bundled artwork is empty")
+    if blob[: len(SIGNATURE)] != SIGNATURE:
+        abort("bundled artwork does not start with the PNG signature")
+    if len(blob) < 24:
+        abort("bundled artwork is too short to carry a PNG header")
+    # Bytes 16..24 of a PNG hold the IHDR width and height, big-endian.
+    wide, tall = struct.unpack(">II", blob[16:24])
+    if wide != EDGE or tall != EDGE:
+        abort(
+            "bundled artwork is %dx%d, expected %dx%d"
+            % (wide, tall, EDGE, EDGE)
         )
-        return None
-
-    if len(data) > MAX_BYTES:
-        print(
-            f"error: bundled image is {len(data)} bytes, "
-            f"over the {MAX_BYTES} byte limit",
-            file=sys.stderr,
+    if len(blob) > MAXIMUM:
+        abort(
+            "bundled artwork is %d bytes, over the %d byte limit"
+            % (len(blob), MAXIMUM)
         )
-        return None
-
-    return data
 
 
-def write_entry(data: bytes) -> int:
-    """Write the artwork to the grader's output directory.
-
-    The destination directory is created when needed (the grader may hand
-    us a fresh one), and the written file is read back and compared
-    byte-for-byte so a truncated write can never pass as success.
-    """
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.png")
-
-    with open(out_path, "wb") as handle:
-        handle.write(data)
-
-    with open(out_path, "rb") as handle:
-        written = handle.read()
-    if written != data:
-        return complain("written output does not match the bundled image")
-
-    return 0
+def publish(blob):
+    """Write the artwork out and confirm the copy matches byte for byte."""
+    target_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if not target_dir:
+        abort("MAKEFUN_OUTPUT_DIR is not set")
+    out = Path(target_dir) / PUBLISHED
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(blob)
+    back = out.read_bytes()
+    if back != blob:
+        abort("written copy does not match the bundled artwork")
+    return out
 
 
-def main() -> int:
-    """Load the bundled front page and publish it."""
-    data = read_artwork()
-    if data is None:
-        return 1
-    return write_entry(data)
+def run():
+    """Load the artwork, check it, and publish the verified copy."""
+    blob = bundle_path().read_bytes()
+    inspect(blob)
+    out = publish(blob)
+    print("wrote %s (%d bytes)" % (out, len(blob)))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run()
