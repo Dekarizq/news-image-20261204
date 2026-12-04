@@ -1,95 +1,90 @@
 #!/usr/bin/env python3
-"""News Image 4 December 2026 -- "The World Today".
+"""News Image 4 December 2026, rebuilt from scratch: "The World Today".
 
-The finished front page already exists as a PNG file bundled next to this
-script (image.png). This script does not draw anything and does not touch
-the network. Its only job is to carry that finished artwork into the
-grading directory: an exact copy lands at $MAKEFUN_OUTPUT_DIR/entry.png.
+The front page is already finished and bundled beside this script as
+image.png (1024x1024, 31 stories, 13 scenes). This program does no
+drawing and reaches no network: it simply moves that finished page
+into the grading directory as entry.png, after proving the file is a
+genuine PNG of the right size and inside the size limit, and then
+reads the copy back to prove nothing was mangled on the way.
 
-Before copying, the artwork is checked three ways: it must start with the
-PNG magic bytes, it must be a 1024 by 1024 picture, and it must fit inside
-one mebibyte. After copying, the written file is read back and compared
-byte for byte with the original, so a silent write error cannot slip
-through.
-
-Only the Python standard library is used. No third-party package is
-needed, which keeps the entry runnable on a bare grader.
-
-It takes no command-line arguments; the destination directory comes from
-the MAKEFUN_OUTPUT_DIR environment variable.
+Standard library only. No arguments; the destination comes from the
+MAKEFUN_OUTPUT_DIR environment variable.
 """
 
 import os
 import struct
 import sys
-from pathlib import Path
+
+ART_FILE = "image.png"
+OUT_NAME = "entry.png"
+LIMIT = 1024 * 1024
+SIDE = 1024
+MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-BUNDLED = "image.png"
-PUBLISHED = "entry.png"
-MAXIMUM = 1024 * 1024
-EDGE = 1024
-SIGNATURE = b"\x89PNG\r\n\x1a\n"
-
-
-def abort(message):
-    """Stop the run with a message on stderr and a failing exit code."""
-    print("news-image-20261204: " + message, file=sys.stderr)
+def fail(reason):
+    """Print a failure to stderr and exit non-zero."""
+    sys.stderr.write("news-image-20261204: " + reason + "\n")
     raise SystemExit(1)
 
 
-def bundle_path():
-    """Locate the bundled artwork sitting beside this script."""
-    here = Path(__file__).resolve().parent
-    found = here / BUNDLED
-    if not found.is_file():
-        abort("bundled artwork " + BUNDLED + " is missing next to this script")
-    return found
+def locate_art():
+    """Return the path of the bundled artwork next to this file."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.join(base, ART_FILE)
+    if not os.path.isfile(candidate):
+        fail("bundled artwork " + ART_FILE + " is not next to this script")
+    return candidate
 
 
-def inspect(blob):
-    """Refuse the artwork unless it is a 1024x1024 PNG inside the limit."""
-    if len(blob) == 0:
-        abort("bundled artwork is empty")
-    if blob[: len(SIGNATURE)] != SIGNATURE:
-        abort("bundled artwork does not start with the PNG signature")
+def validate(blob):
+    """Refuse anything that is not a 1024x1024 PNG inside the limit."""
+    if not blob:
+        fail("bundled artwork is empty")
+    if blob[: len(MAGIC)] != MAGIC:
+        fail("bundled artwork lacks the PNG signature")
     if len(blob) < 24:
-        abort("bundled artwork is too short to carry a PNG header")
-    # Bytes 16..24 of a PNG hold the IHDR width and height, big-endian.
+        fail("bundled artwork is too short to hold a PNG header")
+    # PNG header bytes 16..24 carry width and height, big-endian.
+    # The check runs before any write, so a bad bundle fails fast.
     wide, tall = struct.unpack(">II", blob[16:24])
-    if wide != EDGE or tall != EDGE:
-        abort(
+    if (wide, tall) != (SIDE, SIDE):
+        fail(
             "bundled artwork is %dx%d, expected %dx%d"
-            % (wide, tall, EDGE, EDGE)
+            % (wide, tall, SIDE, SIDE)
         )
-    if len(blob) > MAXIMUM:
-        abort(
+    if len(blob) > LIMIT:
+        fail(
             "bundled artwork is %d bytes, over the %d byte limit"
-            % (len(blob), MAXIMUM)
+            % (len(blob), LIMIT)
         )
 
 
-def publish(blob):
-    """Write the artwork out and confirm the copy matches byte for byte."""
-    target_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not target_dir:
-        abort("MAKEFUN_OUTPUT_DIR is not set")
-    out = Path(target_dir) / PUBLISHED
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(blob)
-    back = out.read_bytes()
-    if back != blob:
-        abort("written copy does not match the bundled artwork")
-    return out
+def deliver(blob):
+    """Write the artwork out and check the copy byte for byte."""
+    target = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if not target:
+        fail("MAKEFUN_OUTPUT_DIR is not set")
+    os.makedirs(target, exist_ok=True)
+    dest = os.path.join(target, OUT_NAME)
+    with open(dest, "wb") as handle:
+        handle.write(blob)
+    with open(dest, "rb") as handle:
+        written = handle.read()
+    if written != blob:
+        fail("written copy does not match the bundled artwork")
+    return dest
 
 
-def run():
-    """Load the artwork, check it, and publish the verified copy."""
-    blob = bundle_path().read_bytes()
-    inspect(blob)
-    out = publish(blob)
-    print("wrote %s (%d bytes)" % (out, len(blob)))
+def main():
+    """Copy the verified artwork into the grading directory."""
+    with open(locate_art(), "rb") as handle:
+        blob = handle.read()
+    validate(blob)
+    dest = deliver(blob)
+    print("wrote %s (%d bytes)" % (dest, len(blob)))
 
 
 if __name__ == "__main__":
-    run()
+    main()
